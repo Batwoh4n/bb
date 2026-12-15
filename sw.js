@@ -1,6 +1,6 @@
 // B&B'nin dosyalarını telefona kaydeder; sonra internet olmadan açılır.
-// Oyunu güncellersen aşağıdaki sürüm numarasını artır (bb-v1 -> bb-v2).
-const CACHE = 'bb-v2';
+// Oyunu güncellersen aşağıdaki sürüm numarasını artır (bb-v2.1 -> bb-v2.2).
+const CACHE = 'bb-v2.1';
 const FILES = ['./', './index.html', './engines.js', './worker.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {
