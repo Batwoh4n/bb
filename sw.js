@@ -1,10 +1,11 @@
 // B&B'nin dosyalarını telefona kaydeder; sonra internet olmadan açılır.
 // Oyunu güncellersen aşağıdaki sürüm numarasını artır (bb-v1 -> bb-v2).
-const CACHE = 'bb-v1';
-const FILES = ['./', './index.html', './engines.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const CACHE = 'bb-v2';
+const FILES = ['./', './index.html', './engines.js', './worker.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)));
+  // cache: 'reload' -> tarayıcının eski kopyası değil, sunucudaki güncel dosya alınır
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
   self.skipWaiting();
 });
 

@@ -43,11 +43,19 @@
       })(0, -1);
       return cur;
     },
-    grow(n, sol) {
+    grow(n, sol, minSize) {
       const N = n * n, reg = new Array(N).fill(-1), w = [];
       for (let r = 0; r < n; r++) { reg[r * n + sol[r]] = r; w.push(0.3 + Math.random() * 1.2); }
       const NB = nbrs(n), tw = w.reduce((a, b) => a + b, 0);
       let left = N - n;
+      // önce her bölgeyi en küçük boyuta getir (sonradan atılmasın)
+      for (let s = 1; s < (minSize || 1); s++) {
+        for (let k = 0; k < n; k++) {
+          const opts = [];
+          for (let i = 0; i < N; i++) if (reg[i] === k) for (const j of NB[i]) if (reg[j] === -1) opts.push(j);
+          if (opts.length) { reg[opts[rnd(opts.length)]] = k; left--; }
+        }
+      }
       while (left > 0) {
         let x = Math.random() * tw, k = 0;
         while (k < n - 1 && (x -= w[k]) > 0) k++;
@@ -98,19 +106,30 @@
       })(0, -1);
       return { count, alt };
     },
-    repair(n, reg, sol, alt) {
-      const NB = nbrs(n), cells = [];
+    repair(n, reg, sol, alt, minSize) {
+      const NB = nbrs(n), cells = [], size = new Array(n).fill(0);
+      for (const g of reg) size[g]++;
       for (let r = 0; r < n; r++) if (alt[r] !== sol[r]) cells.push(r * n + alt[r]);
       shuffle(cells);
-      for (const i of cells) {
+      const move = (i) => {
         const old = reg[i];
+        if (size[old] <= (minSize || 1)) return false; // bölge fazla küçülmesin
         const opts = shuffle([...new Set(NB[i].map((j) => reg[j]).filter((g) => g !== old))]);
         for (const g of opts) {
           reg[i] = g;
           if (this.connected(n, reg, old)) return true;
           reg[i] = old;
         }
-      }
+        return false;
+      };
+      for (const i of cells) if (move(i)) return true;
+      // Alternatif yıldızların hiçbiri oynatılamıyorsa baştan başlamak yerine
+      // onların yakınındaki (çözüm yıldızı olmayan) bir kutuyu oynat, sonra tekrar dene
+      const star = new Uint8Array(n * n);
+      for (let r = 0; r < n; r++) star[r * n + sol[r]] = 1;
+      const near = [];
+      for (const i of cells) for (const j of NB[i]) if (!star[j]) near.push(j);
+      for (const j of shuffle(near)) if (move(j)) return true;
       return false;
     },
     minRegion(n, reg) {
@@ -121,7 +140,7 @@
     generate(level) {
       const n = this.sizes[level], minSize = n >= 8 ? 3 : 2;
       for (;;) {
-        const sol = this.randomSol(n), reg = this.grow(n, sol);
+        const sol = this.randomSol(n), reg = this.grow(n, sol, minSize);
         for (let it = 0; it < 150; it++) {
           const res = this.solve(n, reg, 2, sol);
           if (res.count === 1) {
@@ -129,7 +148,7 @@
             const perm = shuffle(range(n));
             return { n, reg: reg.map((g) => perm[g]), sol };
           }
-          if (!res.alt || !this.repair(n, reg, sol, res.alt)) break;
+          if (!res.alt || !this.repair(n, reg, sol, res.alt, minSize)) break;
         }
       }
     }
@@ -140,7 +159,36 @@
   // = (aynı) ve × (farklı) işaretleri
   // ---------------------------------------------------------------
   const Bin = {
-    cfg: [{ n: 6, keep: 0.4, marks: 3 }, { n: 6, keep: 0, marks: 10 }, { n: 8, keep: 0, marks: 14 }, { n: 10, keep: 0, marks: 20 }],
+    // logic: bulmaca tahmin gerektirmeden, adım adım mantıkla çözülebilmeli
+    cfg: [
+      { n: 6, keep: 0.45, marks: 2, logic: true },
+      { n: 6, keep: 0.25, marks: 6, logic: true },
+      { n: 8, keep: 0.12, marks: 12, logic: true },
+      { n: 10, keep: 0, marks: 20, logic: true }
+    ],
+    // deep: tek kurallar yetmezse "bu şekli koyarsam çelişki çıkar mı" denemesi
+    logicSolves(n, g, mk, deep) {
+      const h = g.slice();
+      if (!this.propagate(n, h, mk)) return false;
+      if (!deep) return h.indexOf(-1) < 0;
+      let changed = true;
+      while (changed && h.indexOf(-1) >= 0) {
+        changed = false;
+        for (let i = 0; i < n * n && !changed; i++) {
+          if (h[i] >= 0) continue;
+          for (let v = 0; v < 2; v++) {
+            const t = h.slice(); t[i] = v;
+            if (!this.propagate(n, t, mk)) {
+              h[i] = 1 - v;
+              if (!this.propagate(n, h, mk)) return false;
+              changed = true;
+              break;
+            }
+          }
+        }
+      }
+      return h.indexOf(-1) < 0;
+    },
     ctx(n, marks) {
       const mk = Array.from({ length: n * n }, () => []);
       for (const m of marks) { mk[m.a].push(m); mk[m.b].push(m); }
@@ -195,11 +243,13 @@
       return { count, sol };
     },
     generate(level) {
-      const { n, keep, marks: maxMarks } = this.cfg[level], N = n * n, NB = nbrs(n);
+      const { n, keep, marks: maxMarks, logic } = this.cfg[level], N = n * n, NB = nbrs(n);
       const sol = this.count(n, new Array(N).fill(-1), this.ctx(n, []), 1, true).sol;
       const g = sol.slice(), marks = [];
       const minGiven = Math.round(keep * N);
-      const unique = () => this.count(n, g, this.ctx(n, marks), 2, false, 400).count === 1;
+      const unique = logic
+        ? () => this.logicSolves(n, g, this.ctx(n, marks))
+        : () => this.count(n, g, this.ctx(n, marks), 2, false, 400).count === 1;
       let given = N;
       for (const i of shuffle(range(N))) {
         if (given <= minGiven) break;
@@ -372,11 +422,14 @@
   };
 
   // ---------------------------------------------------------------
-  // BÖLMECE: tabloyu dikdörtgenlere böl; her dikdörtgende 1 sayı,
-  // sayı = dikdörtgenin alanı
+  // BÖLMECE: tabloyu dikdörtgenlere böl. Her dikdörtgende tek ipucu:
+  // sayı (alan) + şekil (w: yatay, t: dikey, q: kare) ya da serbest (f)
   // ---------------------------------------------------------------
   const Rects = {
-    cfg: [{ n: 5, maxA: 6 }, { n: 7, maxA: 9 }, { n: 8, maxA: 12 }, { n: 10, maxA: 16 }],
+    // free: ipuçlarının ne kadarı "serbest" olacak (sayısız, şekilsiz)
+    cfg: [{ n: 5, maxA: 6, free: 0 }, { n: 7, maxA: 9, free: 0.2 }, { n: 8, maxA: 12, free: 0.5 }, { n: 10, maxA: 16, free: 0.65 }],
+    shapeOf(h, w) { return h === w ? 'q' : w > h ? 'w' : 't'; },
+    fits(cl, h, w) { return cl.s === 'f' || (h * w === cl.a && this.shapeOf(h, w) === cl.s); },
     partition(n, maxA) {
       const out = [];
       const split = (r, c, h, w) => {
@@ -394,45 +447,51 @@
       split(0, 0, n, n);
       return out;
     },
-    count(n, clues, limit) {
-      const N = n * n, clueAt = new Int16Array(N).fill(-1);
-      clues.forEach((cl, k) => { clueAt[cl.i] = k; });
-      const byCell = Array.from({ length: N }, () => []);
-      clues.forEach((cl, k) => {
-        const r0 = (cl.i / n) | 0, c0 = cl.i % n;
-        for (let h = 1; h <= cl.a; h++) {
-          if (cl.a % h) continue;
-          const w = cl.a / h;
-          if (h > n || w > n) continue;
-          for (let r = r0 - h + 1; r <= r0; r++) for (let c = c0 - w + 1; c <= c0; c++) {
-            if (r < 0 || c < 0 || r + h > n || c + w > n) continue;
-            const cells = [];
-            let bad = false;
-            for (let y = r; y < r + h && !bad; y++) for (let x = c; x < c + w; x++) {
-              const i = y * n + x;
-              if (clueAt[i] >= 0 && clueAt[i] !== k) { bad = true; break; }
-              cells.push(i);
-            }
-            if (!bad) { const rc = { k, cells }; for (const i of cells) byCell[i].push(rc); }
-          }
+    // Her ipucu için olası dikdörtgenler
+    options(n, clues) {
+      const N = n * n, P = new Int32Array((n + 1) * (n + 1)), at = new Int16Array(N).fill(-1);
+      clues.forEach((cl, k) => { at[cl.i] = k; });
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++)
+        P[(r + 1) * (n + 1) + c + 1] = (at[r * n + c] >= 0 ? 1 : 0) + P[r * (n + 1) + c + 1] + P[(r + 1) * (n + 1) + c] - P[r * (n + 1) + c];
+      const cnt = (r, c, h, w) => P[(r + h) * (n + 1) + c + w] - P[r * (n + 1) + c + w] - P[(r + h) * (n + 1) + c] + P[r * (n + 1) + c];
+      return clues.map((cl, k) => {
+        const r0 = (cl.i / n) | 0, c0 = cl.i % n, list = [];
+        for (let h = 1; h <= n; h++) for (let w = 1; w <= n; w++) {
+          if (!this.fits(cl, h, w)) continue;
+          for (let r = Math.max(0, r0 - h + 1); r <= r0 && r + h <= n; r++)
+            for (let c = Math.max(0, c0 - w + 1); c <= c0 && c + w <= n; c++)
+              if (cnt(r, c, h, w) === 1) list.push({ k, r, c, h, w });
         }
+        return list;
       });
-      const cov = new Uint8Array(N);
-      let count = 0;
-      const fits = (rc) => { for (const i of rc.cells) if (cov[i]) return false; return true; };
+    },
+    // Çözüm sayısı (limit'e kadar); arama çok uzarsa limit döner (tek değil sayılır)
+    count(n, clues, limit, maxNodes) {
+      const N = n * n, opts = this.options(n, clues), byCell = Array.from({ length: N }, () => []);
+      for (const list of opts) for (const o of list) {
+        o.cells = [];
+        for (let y = o.r; y < o.r + o.h; y++) for (let x = o.c; x < o.c + o.w; x++) o.cells.push(y * n + x);
+        for (const i of o.cells) byCell[i].push(o);
+      }
+      const cov = new Uint8Array(N), used = new Uint8Array(clues.length);
+      let count = 0, nodes = 0;
+      const fits = (o) => { if (used[o.k]) return false; for (const i of o.cells) if (cov[i]) return false; return true; };
       const rec = () => {
-        let bestOpts = null;
+        if (maxNodes && ++nodes > maxNodes) { count = limit; return true; }
+        let best = null;
         for (let i = 0; i < N; i++) {
           if (cov[i]) continue;
-          const opts = byCell[i].filter(fits);
-          if (!opts.length) return false;
-          if (!bestOpts || opts.length < bestOpts.length) { bestOpts = opts; if (opts.length === 1) break; }
+          const o = byCell[i].filter(fits);
+          if (!o.length) return false;
+          if (!best || o.length < best.length) { best = o; if (o.length === 1) break; }
         }
-        if (!bestOpts) { count++; return count >= limit; }
-        for (const rc of bestOpts) {
-          for (const i of rc.cells) cov[i] = 1;
+        if (!best) { count++; return count >= limit; }
+        for (const o of best) {
+          for (const i of o.cells) cov[i] = 1;
+          used[o.k] = 1;
           if (rec()) return true;
-          for (const i of rc.cells) cov[i] = 0;
+          for (const i of o.cells) cov[i] = 0;
+          used[o.k] = 0;
         }
         return false;
       };
@@ -440,12 +499,21 @@
       return count;
     },
     generate(level) {
-      const { n, maxA } = this.cfg[level];
+      const { n, maxA, free } = this.cfg[level];
       for (;;) {
         const rects = this.partition(n, maxA);
         for (let t = 0; t < 12; t++) {
-          const clues = rects.map((rc) => ({ i: (rc.r + rnd(rc.h)) * n + rc.c + rnd(rc.w), a: rc.h * rc.w }));
-          if (this.count(n, clues, 2) === 1) return { n, clues, sol: rects };
+          const clues = rects.map((rc) => ({ i: (rc.r + rnd(rc.h)) * n + rc.c + rnd(rc.w), a: rc.h * rc.w, s: this.shapeOf(rc.h, rc.w) }));
+          if (this.count(n, clues, 2, 20000) !== 1) continue;
+          const target = Math.floor(free * clues.length);
+          let made = 0;
+          for (const k of shuffle(range(clues.length))) {
+            if (made >= target) break;
+            const keep = clues[k];
+            clues[k] = { i: keep.i, a: 0, s: 'f' };
+            if (this.count(n, clues, 2, 20000) === 1) made++; else clues[k] = keep;
+          }
+          return { n, clues, sol: rects };
         }
       }
     }
@@ -776,13 +844,28 @@
 
   // ---------------------------------------------------------------
   // BİRLEŞ: yan yana duran iki aynı sayıyı birleştir (toplamları
-  // bırakılan kutuda kalır); sonunda tek sayı kalmalı
+  // bırakılan kutuda kalır). İşlem taşları (×2, ×3, +2, +3, +5) herhangi
+  // bir sayıyla birleşir. Sonunda tek sayı kalmalı.
   // ---------------------------------------------------------------
   const Merge = {
-    cfg: [{ n: 5, t: 6, p: 1 }, { n: 5, t: 8, p: 0.6 }, { n: 6, t: 11, p: 0.35 }, { n: 6, t: 14, p: 0.2 }],
+    cfg: [
+      { n: 5, t: 6, p: 1, ops: 0 },
+      { n: 5, t: 8, p: 0.6, ops: 1 },
+      { n: 6, t: 11, p: 0.35, ops: 2 },
+      { n: 6, t: 14, p: 0.2, ops: 3 }
+    ],
+    isOp(x) { return typeof x === 'string'; },
+    apply(op, v) { const k = +op.slice(1); return op[0] === 'x' ? v * k : v + k; },
+    can(x, y) {
+      if (!x || !y) return false;
+      const ox = this.isOp(x), oy = this.isOp(y);
+      if (ox && oy) return false;
+      return ox || oy || x === y;
+    },
+    result(x, y) { return this.isOp(x) ? this.apply(x, y) : this.isOp(y) ? this.apply(y, x) : x + y; },
     moves(n, v) {
       const NB = nbrs(n), out = [];
-      for (let i = 0; i < n * n; i++) if (v[i]) for (const j of NB[i]) if (v[j] === v[i]) out.push([i, j]);
+      for (let i = 0; i < n * n; i++) if (v[i]) for (const j of NB[i]) if (this.can(v[i], v[j])) out.push([i, j]);
       return out;
     },
     // Kazandıran hamle listesi; çözüm yoksa null
@@ -791,12 +874,12 @@
       let tiles = 0, nodes = 0;
       for (const x of v) if (x) tiles++;
       const rec = () => {
-        if (tiles <= 1) return true;
+        if (tiles <= 1) return !this.isOp(v.find((x) => x));
         const key = v.join(',');
         if (memo.has(key) || ++nodes > (maxNodes || 300000)) return false;
         for (const [i, j] of this.moves(n, v)) {
           const a = v[i], b = v[j];
-          v[j] = a + b; v[i] = 0; tiles--; path.push([i, j]);
+          v[j] = this.result(a, b); v[i] = 0; tiles--; path.push([i, j]);
           if (rec()) return true;
           path.pop(); v[i] = a; v[j] = b; tiles++;
         }
@@ -814,30 +897,51 @@
         const m = this.moves(n, v);
         if (!m.length) return false;
         const [i, j] = m[rnd(m.length)];
-        v[j] += v[i]; v[i] = 0; tiles--;
+        v[j] = this.result(v[i], v[j]); v[i] = 0; tiles--;
       }
     },
     generate(level) {
-      const { n, t, p } = this.cfg[level], N = n * n, NB = nbrs(n);
+      const { n, t, p, ops } = this.cfg[level], N = n * n, NB = nbrs(n);
       let best = null;
-      for (let tries = 0; tries < 80; tries++) {
+      for (let tries = 0; tries < 120; tries++) {
         const base = [1, 3, 3, 5, 5, 7][rnd(6)], a = Math.ceil(Math.log2(t)) + 2 + rnd(2);
         const v = new Array(N).fill(0);
         const mid = (n - 1) / 2, start = Math.round(mid - 1 + rnd(3)) * n + Math.round(mid - 1 + rnd(3));
         v[start] = base * (1 << a);
-        let cnt = 1, ok = true;
+        let cnt = 1, opsLeft = ops, ok = true;
         while (cnt < t) {
           const cands = [];
           for (let i = 0; i < N; i++) {
-            if (!v[i] || v[i] % 2) continue;
+            const x = v[i];
+            if (!x || this.isOp(x)) continue;
             const em = NB[i].filter((j) => !v[j]);
-            if (em.length) cands.push([i, em]);
+            if (!em.length) continue;
+            const kinds = [];
+            if (x % 2 === 0) kinds.push('half');
+            if (opsLeft > 0) {
+              if (x % 2 === 0 && x >= 4) kinds.push('x2');
+              if (x % 3 === 0 && x >= 6) kinds.push('x3');
+              for (const k of [2, 3, 5]) if (x - k >= 2) kinds.push('+' + k);
+            }
+            if (kinds.length) cands.push([i, em, kinds]);
           }
           if (!cands.length) { ok = false; break; }
-          const [i, em] = cands[rnd(cands.length)], s = em[rnd(em.length)];
-          v[i] /= 2; v[s] = v[i]; cnt++;
+          const [i, em, kinds] = cands[rnd(cands.length)], s = em[rnd(em.length)];
+          const opKinds = kinds.filter((k) => k !== 'half');
+          // kalan adımlara göre işlem taşı kullanma olasılığı
+          const wantOp = opKinds.length && (kinds[0] !== 'half' || Math.random() < opsLeft / (t - cnt + 1) * 1.6);
+          const kind = wantOp ? opKinds[rnd(opKinds.length)] : 'half';
+          const x = v[i];
+          if (kind === 'half') { v[i] = x / 2; v[s] = x / 2; }
+          else {
+            const num = kind[0] === 'x' ? x / +kind.slice(1) : x - +kind.slice(1);
+            const op = kind[0] === 'x' ? 'x' + kind.slice(1) : kind;
+            if (Math.random() < 0.5) { v[i] = num; v[s] = op; } else { v[i] = op; v[s] = num; }
+            opsLeft--;
+          }
+          cnt++;
         }
-        if (!ok) continue;
+        if (!ok || opsLeft > 0) continue;
         let wins = 0;
         for (let q = 0; q < 40; q++) if (this.playout(n, v)) wins++;
         const pr = wins / 40;
@@ -849,56 +953,128 @@
   };
 
   // ---------------------------------------------------------------
-  // OKLAR: oka dokununca baktığı yöne kayıp çıkar; önü kapalıysa çıkamaz
-  // yön: 0 yukarı, 1 sağ, 2 aşağı, 3 sol
+  // OKLAR: kıvrımlı uzun oklar. Oka dokununca başının baktığı yöne
+  // kayarak çıkar (gövdesi arkasından gelir). Önünde başka ok varsa çıkamaz.
+  // Yön: 0 yukarı, 1 sağ, 2 aşağı, 3 sol
   // ---------------------------------------------------------------
   const Arrows = {
-    // pow: uzun yolu olan okları seçme eğilimi (büyüdükçe başta serbest ok azalır)
-    cfg: [{ n: 5, fill: 0.8, pow: 0 }, { n: 6, fill: 0.85, pow: 1 }, { n: 7, fill: 0.9, pow: 2 }, { n: 8, fill: 0.92, pow: 3 }],
+    cfg: [
+      { n: 7, shapes: ['square'], minL: 2, maxL: 4, pow: 0.5 },
+      { n: 9, shapes: ['square', 'diamond', 'plus'], minL: 2, maxL: 6, pow: 1 },
+      { n: 11, shapes: ['arrow', 'heart', 'diamond', 'circle'], minL: 3, maxL: 8, pow: 1.5 },
+      { n: 15, shapes: ['arrow', 'heart', 'circle', 'plus'], minL: 3, maxL: 12, pow: 2 }
+    ],
     D: [[-1, 0], [0, 1], [1, 0], [0, -1]],
-    // Önündeki ilk okun kutusu; yol açıksa -1
-    blocker(n, a, i, d) {
-      const [dr, dc] = this.D[d];
-      let r = ((i / n) | 0) + dr, c = (i % n) + dc;
-      while (r >= 0 && r < n && c >= 0 && c < n) {
-        if (a[r * n + c] >= 0) return r * n + c;
-        r += dr; c += dc;
+    mask(n, kind) {
+      const M = new Uint8Array(n * n), m = (n - 1) / 2;
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+        const dr = r - m, dc = c - m;
+        let on = true;
+        if (kind === 'diamond') on = Math.abs(dr) + Math.abs(dc) <= m + 0.5;
+        else if (kind === 'circle') on = dr * dr + dc * dc <= (m + 0.6) * (m + 0.6);
+        else if (kind === 'plus') { const w = Math.floor(n * 0.2); on = Math.abs(dr) <= w || Math.abs(dc) <= w; }
+        else if (kind === 'arrow') { const h = Math.ceil(n * 0.45), w = Math.floor(n * 0.2); on = r < h ? Math.abs(dc) <= r + 0.5 : Math.abs(dc) <= w; }
+        else if (kind === 'heart') {
+          const x = dc / (m + 0.5) * 1.25, y = -dr / (m + 0.5) * 1.25 + 0.25, q = x * x + y * y - 1;
+          on = q * q * q - x * x * y * y * y <= 0;
+        }
+        M[r * n + c] = on ? 1 : 0;
       }
-      return -1;
+      return M;
     },
-    free(n, a) {
-      const out = [];
-      for (let i = 0; i < n * n; i++) if (a[i] >= 0 && this.blocker(n, a, i, a[i]) < 0) out.push(i);
+    dir(cells, n) {
+      const h = cells[cells.length - 1], p = cells[cells.length - 2], d = h - p;
+      return d === -n ? 0 : d === 1 ? 1 : d === n ? 2 : 3;
+    },
+    // Başın önündeki kutular (tablonun kenarına kadar)
+    ray(n, head, d) {
+      const out = [], [dr, dc] = this.D[d];
+      let r = ((head / n) | 0) + dr, c = (head % n) + dc;
+      while (r >= 0 && r < n && c >= 0 && c < n) { out.push(r * n + c); r += dr; c += dc; }
       return out;
     },
-    generate(level) {
-      const { n, fill, pow } = this.cfg[level], N = n * n, target = Math.round(fill * N);
-      const rayLen = (i, d) => [((i / n) | 0), n - 1 - (i % n), n - 1 - ((i / n) | 0), i % n][d];
-      let best = null;
-      for (let tries = 0; tries < 25; tries++) {
-        const a = new Array(N).fill(-1);
-        let placed = 0;
-        while (placed < target) {
-          const cands = [];
-          let tot = 0;
-          for (let i = 0; i < N; i++) {
-            if (a[i] >= 0) continue;
-            for (let d = 0; d < 4; d++) if (this.blocker(n, a, i, d) < 0) {
-              const w = Math.pow(rayLen(i, d) + 1, pow);
-              cands.push([i, d, w]); tot += w;
-            }
-          }
-          if (!cands.length) break;
-          let x = Math.random() * tot, k = 0;
-          while (k < cands.length - 1 && (x -= cands[k][2]) > 0) k++;
-          const [i, d] = cands[k];
-          a[i] = d; placed++;
+    // occ: kutu -> ok numarası (-1 boş). Engel varsa kaç kutu ötede olduğu, yoksa -1
+    blockDist(n, occ, cells) {
+      const ray = this.ray(n, cells[cells.length - 1], this.dir(cells, n));
+      for (let k = 0; k < ray.length; k++) if (occ[ray[k]] >= 0) return k + 1;
+      return -1;
+    },
+    occupancy(n, arrows, gone) {
+      const occ = new Int16Array(n * n).fill(-1);
+      arrows.forEach((a, k) => { if (!gone || !gone[k]) for (const i of a) occ[i] = k; });
+      return occ;
+    },
+    free(n, arrows, gone) {
+      const occ = this.occupancy(n, arrows, gone), out = [];
+      arrows.forEach((a, k) => { if ((!gone || !gone[k]) && this.blockDist(n, occ, a) < 0) out.push(k); });
+      return out;
+    },
+    // Sondan başa kurulur: her yeni okun önü (o an) boştur, böylece en son
+    // konan ok ilk çıkar ve bulmaca her zaman çözülür. Yeni okları, önü hâlâ
+    // açık olan eski okların yoluna koymaya çalışırız: başta serbest ok azalır.
+    build(n, M, minL, maxL, pow) {
+      const N = n * n, NB = nbrs(n), occ = new Int16Array(N).fill(-1), arrows = [], rays = [];
+      let fails = 0, phase = 0;
+      for (;;) {
+        // ikinci tur: kalan boşlukları kısa oklarla doldur
+        if (fails >= 60) { if (phase || minL <= 2) break; phase = 1; minL = 2; maxL = 3; fails = 0; }
+        const empty = [];
+        for (let i = 0; i < N; i++) if (M[i] && occ[i] < 0) empty.push(i);
+        if (empty.length < minL) break;
+        // hot[i]: i kutusu, önü hâlâ açık kaç okun yolunda
+        const hot = new Uint8Array(N);
+        rays.forEach((ray) => { if (!ray.some((i) => occ[i] >= 0)) for (const i of ray) hot[i]++; });
+        const cands = [];
+        let tot = 0;
+        for (let s = 0; s < 40; s++) {
+          const h = empty[rnd(empty.length)], d = rnd(4), [dr, dc] = this.D[d];
+          const pr = ((h / n) | 0) - dr, pc = (h % n) - dc;
+          if (pr < 0 || pr >= n || pc < 0 || pc >= n) continue;
+          const p = pr * n + pc;
+          if (!M[p] || occ[p] >= 0) continue;
+          const ray = this.ray(n, h, d);
+          if (ray.some((i) => occ[i] >= 0)) continue;
+          const w = Math.pow(ray.length + 1, pow) * (1 + 5 * (hot[h] + hot[p]));
+          cands.push([h, p, ray, w]); tot += w;
         }
-        const score = placed * 10 - this.free(n, a).length;
-        if (!best || score > best.score) best = { a, score };
-        if (placed >= target) break;
+        if (!cands.length) { fails++; continue; }
+        let x = Math.random() * tot, k = 0;
+        while (k < cands.length - 1 && (x -= cands[k][3]) > 0) k++;
+        const [h, p, ray] = cands[k], onRay = new Set(ray), body = [h, p];
+        const L = minL + Math.floor(Math.pow(Math.random(), 1.6) * (maxL - minL + 1));
+        let cur = p, step = p - h;
+        while (body.length < L) {
+          const opts = NB[cur].filter((j) => M[j] && occ[j] < 0 && !onRay.has(j) && body.indexOf(j) < 0);
+          if (!opts.length) break;
+          const warm = opts.filter((j) => hot[j]), straight = cur + step;
+          let nx;
+          if (warm.length && Math.random() < 0.6) nx = warm[rnd(warm.length)];
+          else nx = opts.indexOf(straight) >= 0 && Math.random() < 0.45 ? straight : opts[rnd(opts.length)];
+          step = nx - cur; cur = nx; body.push(nx);
+        }
+        if (body.length < minL) { fails++; continue; }
+        body.reverse();
+        for (const i of body) occ[i] = arrows.length;
+        arrows.push(body); rays.push(ray);
+        fails = 0;
       }
-      return { n, a: best.a };
+      return arrows;
+    },
+    generate(level) {
+      const { n, shapes, minL, maxL, pow } = this.cfg[level];
+      const M = this.mask(n, shapes[rnd(shapes.length)]);
+      let best = null, bestScore = 1e9;
+      for (let t = 0; t < 12; t++) {
+        const arrows = this.build(n, M, minL, maxL, pow);
+        if (arrows.length < 4) continue;
+        let used = 0, cells = 0;
+        for (const a of arrows) used += a.length;
+        for (const x of M) cells += x;
+        // az serbest ok, çok ok ve dolu tablo iyi
+        const score = this.free(n, arrows).length / arrows.length - arrows.length / 50 - used / cells;
+        if (score < bestScore) { best = arrows; bestScore = score; }
+      }
+      return { n, mask: Array.from(M), arrows: best };
     }
   };
 
@@ -915,7 +1091,21 @@
     try { return fn(); } finally { Math.random = R; }
   }
 
-  const api = { Stars, Bin, Sud6, Sud9, Path, Rects, Merge, Arrows, seeded };
+  // Oyun kimliği ve seviyeden ham bulmaca üret (uygulama ve arka plan işçisi kullanır)
+  function make(g, l) {
+    switch (g) {
+      case 'yildiz': return Stars.generate(l);
+      case 'denge': return Bin.generate(l);
+      case 'patika': return Path.generate(l);
+      case 'sudoku': return l === 3 ? Sud9.generate() : Sud6.generate(l);
+      case 'bolmece': return Rects.generate(l);
+      case 'birles': return Merge.generate(l);
+      case 'oklar': return Arrows.generate(l);
+    }
+    return null;
+  }
+
+  const api = { Stars, Bin, Sud6, Sud9, Path, Rects, Merge, Arrows, seeded, make };
   root.BBEngines = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
